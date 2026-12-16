@@ -1912,6 +1912,21 @@ void ApplePS2Controller::setPowerStateGated( UInt32 powerState )
             setCommandByte(0, kCB_DisableKeyboardClock | kCB_DisableMouseClock | kCB_EnableKeyboardIRQ | kCB_EnableMouseIRQ);
         else
             setCommandByte(0, kCB_DisableKeyboardClock | kCB_EnableKeyboardIRQ | kCB_EnableMouseIRQ);
+        // Some ThinkPads lose the wake-time command byte write during a
+        // slow EC wake. Verify that the clocks came back up; rewrite if not.
+        {
+            int attempt;
+            for (attempt = 0; attempt < 10; attempt++)
+            {
+                writeCommandPort(kCP_GetCommandByte);
+                UInt8 cb = readDataPort(kPS2KbdIdx);
+                if (!(cb & kCB_DisableKeyboardClock) && (_kbdOnly || !(cb & kCB_DisableMouseClock)))
+                    break;
+                writeCommandPort(kCP_SetCommandByte);
+                writeDataPort(cb & ~(kCB_DisableKeyboardClock | kCB_DisableMouseClock));
+                IOSleep(5);
+            }
+        }
 
         // 2. Unblock the request queue and wake up all driver threads
         //    that were blocked by submitRequest().
@@ -1940,6 +1955,36 @@ void ApplePS2Controller::setPowerStateGated( UInt32 powerState )
             setCommandByte(kCB_EnableKeyboardIRQ | kCB_EnableMouseIRQ | kCB_SystemFlag, 0);
         else
             setCommandByte(kCB_EnableKeyboardIRQ | kCB_SystemFlag, 0);
+
+        // Verify that the keyboard (and mouse) IRQ enable bits actually
+        // stuck; on failure the devices stay present but never interrupt.
+        // Retry the write, and reset the controller as a last resort.
+        {
+            UInt8 want = kCB_EnableKeyboardIRQ | kCB_SystemFlag;
+            if (!_kbdOnly)
+                want |= kCB_EnableMouseIRQ;
+            int attempt;
+            for (attempt = 0; attempt < 10; attempt++)
+            {
+                writeCommandPort(kCP_GetCommandByte);
+                UInt8 cb = readDataPort(kPS2KbdIdx);
+                if ((cb & kCB_EnableKeyboardIRQ) && (_kbdOnly || (cb & kCB_EnableMouseIRQ)))
+                    break;
+                writeCommandPort(kCP_SetCommandByte);
+                writeDataPort((cb | want) & ~(kCB_DisableKeyboardClock | kCB_DisableMouseClock));
+                IOSleep(5);
+            }
+            if (attempt == 10)
+            {
+                IOLog("%s: wake IRQ enable stuck, resetting controller\n", getName());
+                resetController();
+                writeCommandPort(kCP_GetCommandByte);
+                UInt8 cb = readDataPort(kPS2KbdIdx);
+                writeCommandPort(kCP_SetCommandByte);
+                writeDataPort((cb | want) & ~(kCB_DisableKeyboardClock | kCB_DisableMouseClock));
+            }
+        }
+
         --_ignoreInterrupts;
         break;
 
