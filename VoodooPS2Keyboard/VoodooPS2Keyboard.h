@@ -129,6 +129,10 @@ private:
     // fix caps lock led
     bool                        _ignoreCapsLedChange;
 
+    // synthetic Apple Fn (0x3f) combo state (Fn+Backspace=Del, Fn+Arrows=Home/End/PgUp/PgDn)
+    bool                        _appleFnDown = false;
+    UInt8                       _fnTranslatedADB[KBV_NUM_KEYCODES] = {};
+
     virtual bool dispatchKeyboardEventWithPacket(const UInt8* packet);
     virtual void setLEDs(UInt8 ledState);
     virtual void setKeyboardEnable(bool enable);

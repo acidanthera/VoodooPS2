@@ -841,8 +841,7 @@ IOReturn ApplePS2Keyboard::setParamProperties(OSDictionary *dict)
     if (_cmdGate)
     {
         // syncronize through workloop...
-        ////_cmdGate->runAction(OSMemberFunctionCast(IOCommandGate::Action, this, &ApplePS2Keyboard::setParamPropertiesGated), dict);
-        setParamPropertiesGated(dict);
+        _cmdGate->runAction(OSMemberFunctionCast(IOCommandGate::Action, this, &ApplePS2Keyboard::setParamPropertiesGated), dict);
     }
     
     return super::setParamProperties(dict);
@@ -1575,9 +1574,11 @@ bool ApplePS2Keyboard::dispatchKeyboardEventWithPacket(const UInt8* packet)
 #ifdef DEBUG
             UInt16 debug_originalModifiers = _PS2modifierState;
 #endif
-            // Force Alt (Left) key to be down when receiving this keycode, dont rely on KB firmware
-            _PS2modifierState &= ~kMaskRightAlt;
-            _PS2modifierState |= kMaskLeftAlt;
+            // Force Alt (Left) key to be down only on key-down, avoiding stuck LeftAlt on release
+            if (goingDown) {
+                _PS2modifierState &= ~kMaskRightAlt;
+                _PS2modifierState |= kMaskLeftAlt;
+            }
             keyCode = 0x0137; // Rewrite keycode
             
 #ifdef DEBUG
@@ -1742,6 +1743,30 @@ bool ApplePS2Keyboard::dispatchKeyboardEventWithPacket(const UInt8* packet)
     // map scan code to Apple code
     UInt8 adbKeyCode = _PS2ToADBMap[keyCode];
     bool eatKey = false;
+
+    // Track synthetic Apple Fn (0x3f) and translate native macOS Fn combos
+    if (adbKeyCode == 0x3f) {
+        _appleFnDown = goingDown;
+    } else if (keyCodeRaw < KBV_NUM_KEYCODES) {
+        if (goingDown && _appleFnDown) {
+            UInt8 translated = 0;
+            switch (adbKeyCode) {
+                case 0x33: translated = 0x75; break; // Fn+Backspace -> Forward Delete
+                case 0x7b: translated = 0x73; break; // Fn+Left -> Home
+                case 0x7c: translated = 0x77; break; // Fn+Right -> End
+                case 0x7e: translated = 0x74; break; // Fn+Up -> Page Up
+                case 0x7d: translated = 0x79; break; // Fn+Down -> Page Down
+                default: break;
+            }
+            if (translated) {
+                _fnTranslatedADB[keyCodeRaw] = translated;
+                adbKeyCode = translated;
+            }
+        } else if (!goingDown && _fnTranslatedADB[keyCodeRaw]) {
+            adbKeyCode = _fnTranslatedADB[keyCodeRaw];
+            _fnTranslatedADB[keyCodeRaw] = 0;
+        }
+    }
     
     // special cases
     switch (adbKeyCode)
@@ -1893,6 +1918,8 @@ void ApplePS2Keyboard::setLEDs(UInt8 ledState)
     //
 
     PS2Request* request = _device->allocateRequest(4);
+    if (!request)
+        return;
 
     // (set LEDs command)
     request->commands[0].command = kPS2C_WriteDataPort;
@@ -1923,7 +1950,7 @@ void ApplePS2Keyboard::setKeyboardEnable(bool enable)
     // (keyboard enable/disable command)
     TPS2Request<2> request;
     request.commands[0].command = kPS2C_WriteDataPort;
-    request.commands[0].inOrOut = enable ? kDP_Enable : kDP_SetDefaults;
+    request.commands[0].inOrOut = enable ? kDP_Enable : kDP_SetDefaultsAndDisable;
     request.commands[1].command = kPS2C_ReadDataPortAndCompare;
     request.commands[1].inOrOut = kSC_Acknowledge;
     request.commandsCount = 2;
@@ -2225,6 +2252,8 @@ void ApplePS2Keyboard::initKeyboard()
     // look for any keys that are down (just in case the reset happened with keys down)
     // for each key that is down, dispatch a key up for it
     UInt8 packet[kPacketLength];
+    bzero(packet, sizeof(packet));
+    clock_get_uptime((uint64_t*)&packet[kPacketTimeOffset]);
     for (int scanCode = 0; scanCode < KBV_NUM_KEYCODES; scanCode++)
     {
         if (KBV_IS_KEYDOWN(scanCode))
@@ -2237,6 +2266,8 @@ void ApplePS2Keyboard::initKeyboard()
     
     // start out with all keys up
     bzero(_keyBitVector, sizeof(_keyBitVector));
+    bzero(_fnTranslatedADB, sizeof(_fnTranslatedADB));
+    _appleFnDown = false;
     _PS2modifierState = 0;
     
     //

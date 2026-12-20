@@ -1544,8 +1544,11 @@ void ApplePS2Controller::writeDataPort(UInt8 byte)
   // This method should only be dispatched from our single-threaded work loop.
   //
 
-  while (inb(kCommandPort) & kInputBusy)
+  UInt32 timeout = 20000;
+  while ((inb(kCommandPort) & kInputBusy) && timeout--)
       IODelay(kDataDelay);
+  if (inb(kCommandPort) & kInputBusy)
+      return;
   IODelay(kDataDelay);
   outb(kDataPort, byte);
 }
@@ -1561,8 +1564,11 @@ void ApplePS2Controller::writeCommandPort(UInt8 byte)
   // This method should only be dispatched from our single-threaded work loop.
   //
 
-  while (inb(kCommandPort) & kInputBusy)
+  UInt32 timeout = 20000;
+  while ((inb(kCommandPort) & kInputBusy) && timeout--)
       IODelay(kDataDelay);
+  if (inb(kCommandPort) & kInputBusy)
+      return;
   IODelay(kDataDelay);
   outb(kCommandPort, byte);
 }
@@ -2231,8 +2237,8 @@ OSDictionary* ApplePS2Controller::getConfigurationNode(IORegistryEntry* entry, O
                 configuration = _getConfigurationNode(manufacturerNode, platformProduct);
                 platformProduct->release();
             }
-            else
-              configuration = _getConfigurationNode(manufacturerNode, kDefault);
+            if (!configuration)
+                configuration = _getConfigurationNode(manufacturerNode, kDefault);
         }
         manufacturer->release();
     }
