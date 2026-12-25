@@ -382,12 +382,12 @@ void ApplePS2Controller::resetController()
     writeCommandPort(kCP_DisableKeyboardClock);
     writeCommandPort(kCP_DisableMouseClock);
     flushDataPort();
+    // Read current command while the devices cannot send anything
+    writeCommandPort(kCP_GetCommandByte);
+    commandByte = readDataPort(kPS2KbdIdx);
     if (!_kbdOnly)
         writeCommandPort(kCP_EnableMouseClock);
     writeCommandPort(kCP_EnableKeyboardClock);
-    // Read current command
-    writeCommandPort(kCP_GetCommandByte);
-    commandByte = readDataPort(kPS2KbdIdx);
     DEBUG_LOG("%s: initial commandByte = %02x\n", getName(), commandByte);
     // Issue Test Controller to try to reset device
     writeCommandPort(kCP_TestController);
@@ -416,8 +416,7 @@ void ApplePS2Controller::resetController()
     else
         commandByte &= ~(kCB_EnableKeyboardIRQ | kCB_EnableMouseIRQ | kCB_DisableKeyboardClock);
     commandByte |= kCB_TranslateMode;
-    writeCommandPort(kCP_SetCommandByte);
-    writeDataPort(commandByte);
+    writeCommandByte(commandByte);
     DEBUG_LOG("%s: new commandByte = %02x\n", getName(), commandByte);
 }
 
@@ -529,6 +528,10 @@ bool ApplePS2Controller::start(IOService * provider)
   PE_parse_boot_argn("ps2rst", &_resetControllerFlag, sizeof(_resetControllerFlag));
   if (_resetControllerFlag & RESET_CONTROLLER_ON_BOOT) {
     resetController();
+  } else {
+    flushDataPort();
+    writeCommandPort(kCP_GetCommandByte);
+    _commandByte = readDataPort(kPS2KbdIdx);
   }
 
   //
@@ -945,19 +948,19 @@ void ApplePS2Controller::setCommandByteGated(PS2Request* request)
 {
     UInt8 setBits = request->commands[0].setBits;
     UInt8 clearBits = request->commands[0].clearBits;
-    ++_ignoreInterrupts;
-    writeCommandPort(kCP_GetCommandByte);
-    UInt8 oldCommandByte = readDataPort(kPS2KbdIdx);
-    --_ignoreInterrupts;
-    DEBUG_LOG("%s: oldCommandByte = %02x\n", getName(), oldCommandByte);
-    UInt8 newCommandByte = (oldCommandByte | setBits) & ~clearBits;
-    if (oldCommandByte != newCommandByte)
-    {
-        DEBUG_LOG("%s: newCommandByte = %02x\n", getName(), newCommandByte);
-        writeCommandPort(kCP_SetCommandByte);
-        writeDataPort(newCommandByte);
-    }
-    request->commands[0].oldBits = oldCommandByte;
+    request->commands[0].oldBits = _commandByte;
+    writeCommandByte((_commandByte | setBits) & ~clearBits);
+    DEBUG_LOG("%s: commandByte %02x -> %02x\n", getName(), request->commands[0].oldBits, _commandByte);
+}
+
+void ApplePS2Controller::writeCommandByte(UInt8 commandByte)
+{
+    // The command byte is never read back once the keyboard may be sending: a
+    // scan code that arrives first would be taken for the command byte, and its
+    // bits could turn off the clocks or the translation.
+    _commandByte = commandByte;
+    writeCommandPort(kCP_SetCommandByte);
+    writeDataPort(commandByte);
 }
 
 // - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - -
@@ -1190,11 +1193,8 @@ void ApplePS2Controller::processRequest(PS2Request * request)
         break;
             
       case kPS2C_ModifyCommandByte:
-        writeCommandPort(kCP_GetCommandByte);
-        UInt8 commandByte = readDataPort(kPS2KbdIdx);
-        writeCommandPort(kCP_SetCommandByte);
-        writeDataPort((commandByte | request->commands[index].setBits) & ~request->commands[index].clearBits);
-        request->commands[index].oldBits = commandByte;
+        request->commands[index].oldBits = _commandByte;
+        writeCommandByte((_commandByte | request->commands[index].setBits) & ~request->commands[index].clearBits);
         break;
     }
 
